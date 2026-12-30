@@ -63,6 +63,34 @@
   }
   const aisleOf = (g) => (AISLES.some(([k]) => k === g.aisle) ? g.aisle : 'other');
 
+  // ---------- Groceries: quantities ----------
+  // Quantities are text ("2", "500 g", "1 dozen") so any unit works.
+  const UNITS = 'kg|kgs|kilo|kilos|g|gm|gms|grams?|ml|l|lt|litres?|liters?|dozen|packs?|packets?|pkts?|bags?|box|boxes|bottles?|cans?|tins?|jars?|loaf|loaves|bunch|bunches|cartons?|trays?|tubs?|rolls?|slices?';
+  const NUM = '\\d+(?:\\.\\d+)?';
+  const QTY_FIRST = new RegExp(`^(${NUM})\\s*(${UNITS})\\s+(?:of\\s+)?(.+)$`, 'i');
+  const QTY_LAST = new RegExp(`^(.+?)\\s+(${NUM})\\s*(${UNITS})$`, 'i');
+  // "2 milk", "milk x2", "500g mince" -> { title, qty }. Anything else is left as typed.
+  function parseItem(text) {
+    const t = text.trim();
+    let m;
+    if ((m = t.match(QTY_FIRST))) return { title: m[3], qty: `${m[1]} ${m[2]}` };
+    if ((m = t.match(QTY_LAST))) return { title: m[1], qty: `${m[2]} ${m[3]}` };
+    if ((m = t.match(/^(\d{1,3})(?:\s*x)?\s+(?!minute|min\b)(.+)$/i))) return { title: m[2], qty: m[1] };
+    if ((m = t.match(/^(.+?)\s+(?:x\s*)?(\d{1,3})$/i))) return { title: m[1], qty: m[2] };
+    return { title: t, qty: null };
+  }
+  // The next amount up or down, or null if it can't change (already at the smallest, or not a number).
+  // 500 g goes up in 100s; 2 litres goes up in ones.
+  function stepQty(qty, dir) {
+    const m = String(qty || '1').match(/^(\d+(?:\.\d+)?)(\s*[a-z].*)?$/i);
+    if (!m) return null;
+    const n = Number(m[1]), unit = m[2] || '';
+    const at = dir > 0 ? n : n - 1;
+    const step = !unit ? 1 : at >= 100 ? 100 : at >= 20 ? 10 : 1;
+    const next = Math.round((n + dir * step) * 100) / 100;
+    return next > 0 ? `${next}${unit}` : null;
+  }
+
   let toastTimer;
   function toast(msg, isErr) {
     const el = $('#toast');
@@ -166,7 +194,8 @@
       },
       async addGroceries(rows) { rows.forEach((g) => db.groceries.push({ got: false, got_by: null, ...g, id: uid(), created_by: ME })); save(); },
       async updateGrocery(id, patch) { const g = db.groceries.find((x) => x.id === id); if (g) Object.assign(g, patch); save(); },
-      async deleteGroceries(ids, onlyGot) { db.groceries = db.groceries.filter((g) => !ids.includes(g.id) || (onlyGot && !g.got)); save(); },
+      async clearTrolley(ids) { db.groceries.forEach((g) => { if (ids.includes(g.id)) Object.assign(g, { got: false, got_by: null }); }); save(); },
+      async deleteGrocery(id) { db.groceries = db.groceries.filter((g) => g.id !== id); save(); },
       async addMember(m) {
         if (db.members.some((x) => x.email === m.email)) throw new Error('That email is already on the family list.');
         db.members.push({ ...m, is_admin: false }); save();
@@ -260,11 +289,9 @@
       },
       async addGroceries(rows) { ok(await sb.from('groceries').insert(rows)); },
       async updateGrocery(id, patch) { ok(await sb.from('groceries').update(patch).eq('id', id)); },
-      // onlyGot: leave anything someone has just put back on the list.
-      async deleteGroceries(ids, onlyGot) {
-        const q = sb.from('groceries').delete().in('id', ids);
-        ok(await (onlyGot ? q.eq('got', true) : q));
-      },
+      // Clearing the trolley only unticks things. They stay on the family's list for next time.
+      async clearTrolley(ids) { ok(await sb.from('groceries').update({ got: false, got_by: null }).in('id', ids)); },
+      async deleteGrocery(id) { ok(await sb.from('groceries').delete().eq('id', id)); },
       async addMember(m) {
         const { error } = await sb.from('members').insert({ email: m.email, name: m.name, color: m.color });
         if (error && error.code === '23505') throw new Error('That email is already on the family list.');
@@ -439,6 +466,7 @@
   }
 
   let grocerySaves = 0;
+  const qtySaves = {};
   async function refresh() {
     if (state.phase !== 'ready') return;
     try {
@@ -477,8 +505,8 @@
     $('#family-name').textContent = CFG.familyName || 'Family Events';
     document.title = `${CFG.familyName || 'Family'} · Events`;
     $('#tabs').hidden = !ready;
-    $('#fab').hidden = !ready || v === 'family';
-    $('#fab').setAttribute('aria-label', v === 'tasks' ? 'Add a task' : v === 'chores' ? 'Add a chore' : v === 'groceries' ? 'Add a grocery item' : 'Add an event');
+    $('#fab').hidden = !ready || v === 'family' || v === 'groceries'; // groceries has its own Add box, and + would cover the quantity buttons
+    $('#fab').setAttribute('aria-label', v === 'tasks' ? 'Add a task' : v === 'chores' ? 'Add a chore' : 'Add an event');
     document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === v));
     $('#topbar-right').innerHTML = ready ? avatar(state.me.email) : '';
     $('#banner').innerHTML = store && store.demo && ready
@@ -739,15 +767,21 @@
   const toGet = () => state.groceries.filter((g) => !g.got);
   const byAisle = (list) => AISLES.map(([key, label]) => ({ label, items: list.filter((g) => aisleOf(g) === key).sort((a, b) => a.title.localeCompare(b.title)) })).filter((x) => x.items.length);
 
+  function qtyStepper(g) {
+    const btn = (d, sign, word) => `<button type="button" data-act="qty" data-id="${esc(g.id)}" data-d="${d}" ${stepQty(g.qty, d) ? '' : 'disabled'} aria-label="${word} ${esc(g.title)}">${sign}</button>`;
+    return `<div class="stepper">${btn(-1, '−', 'Less')}<span>${esc(g.qty || '1')}</span>${btn(1, '+', 'More')}</div>`;
+  }
+
   function groceryRow(g) {
     const by = g.got ? g.got_by : g.created_by;
-    const note = by && by !== state.me.email ? `${g.got ? 'Got by' : 'Added by'} ${nameOf(by)}` : '';
+    const note = by && by !== state.me.email ? `${g.got ? 'Ticked by' : 'Added by'} ${nameOf(by)}` : '';
     return `<div class="task${g.got ? ' done' : ''}">
       <input type="checkbox" data-act="toggle-grocery" data-id="${esc(g.id)}" ${g.got ? 'checked' : ''} aria-label="${esc(g.title)} is in the trolley">
       <div class="t-body" data-act="edit-grocery" data-id="${esc(g.id)}" role="button" tabindex="0">
-        <div class="t-title">${esc(g.title)}${g.qty ? ` <span class="qty">${esc(g.qty)}</span>` : ''}</div>
+        <div class="t-title">${esc(g.title)}</div>
         ${note ? `<div class="t-meta"><span>${esc(note)}</span></div>` : ''}
       </div>
+      ${qtyStepper(g)}
     </div>`;
   }
 
@@ -755,15 +789,15 @@
     if (state.groceriesMissing) return `<h2>Groceries</h2><div class="empty"><span class="big">🛒</span>The grocery list needs a quick database update.<br>Ask whoever set up the app to run the latest <b>schema.sql</b> in Supabase.</div>`;
     const need = toGet();
     const got = state.groceries.filter((g) => g.got).sort((a, b) => a.title.localeCompare(b.title));
-    return `<div class="cal-head"><div><h2>Groceries</h2><div class="ev-meta">${need.length ? `${need.length} to get` : 'Nothing to get'}</div></div>
-        ${need.length ? '<button class="btn small" data-act="share-groceries">Send list</button>' : ''}</div>
+    return `<div class="cal-head"><div><h2>Groceries</h2><div class="ev-meta">${state.groceries.length} item${state.groceries.length === 1 ? '' : 's'}${got.length ? ` · ${got.length} in the trolley` : ''}</div></div>
+        ${state.groceries.length ? '<button class="btn small" data-act="share-groceries">Send list</button>' : ''}</div>
       <form class="quickadd" data-form="quick-grocery">
-        <input type="text" name="title" placeholder="Milk, bread, eggs…" maxlength="500" autocomplete="off" aria-label="Add groceries, separated by commas">
+        <input type="text" name="title" placeholder="2 milk, bread, 500g mince…" maxlength="500" autocomplete="off" aria-label="Add groceries, separated by commas">
         <button class="btn primary" type="submit">Add</button>
       </form>
       ${need.length ? byAisle(need).map((a) => `<h3>${esc(a.label)}</h3><div class="tasks">${a.items.map(groceryRow).join('')}</div>`).join('')
-        : `<div class="empty"><span class="big">🛒</span>${got.length ? 'Got everything!' : 'The list is empty. Add what you need above.'}</div>`}
-      ${got.length ? `<div class="cal-head" style="margin-top:20px"><h3 style="margin:0">In the trolley</h3><button class="btn small" data-act="clear-groceries">Clear ${got.length}</button></div>
+        : `<div class="empty"><span class="big">🛒</span>${got.length ? 'Everything is in the trolley.' : 'The list is empty. Add the things your family buys above.'}</div>`}
+      ${got.length ? `<div class="cal-head" style="margin-top:20px"><h3 style="margin:0">In the trolley</h3><button class="btn small" data-act="clear-groceries">Empty trolley</button></div>
         <div class="tasks">${got.map(groceryRow).join('')}</div>` : ''}`;
   }
 
@@ -781,23 +815,37 @@
       </form>`);
   }
 
-  // Adds items, skipping any already on the list. Anything in the trolley goes back on the list.
+  // Shows the list before sending, so it's clear what goes in the message: only things ticked into the trolley.
+  function openSendList() {
+    const picked = state.groceries.filter((g) => g.got);
+    if (!picked.length) { toast('Tick the items you want to send first'); return; }
+    const text = ['🛒 Grocery list', ...byAisle(picked).map((x) => `\n${x.label}\n${x.items.map((g) => `- ${g.title} (${g.qty || '1'})`).join('\n')}`),
+      `\nOpen the list: ${location.origin + location.pathname}#groceries`].join('\n');
+    openSheet(() => `${sheetHead('Send list')}
+      <p class="ev-meta" style="margin-top:0">${picked.length} item${picked.length === 1 ? '' : 's'} in the trolley. Things not ticked are left out.</p>
+      <textarea id="send-text" readonly rows="${Math.min(16, text.split('\n').length)}" aria-label="Grocery list to send">${esc(text)}</textarea>
+      <div class="sheet-actions cal-buttons"><button class="btn primary" type="button" data-act="copy-groceries">Copy</button>
+        <a class="btn" href="https://wa.me/?text=${esc(encodeURIComponent(text))}" target="_blank" rel="noopener">WhatsApp</a>
+        ${navigator.share ? '<button class="btn" type="button" data-act="share-groceries-app">Share…</button>' : ''}</div>`);
+  }
+
+  // Adds items to the family's list, skipping any already on it (in the trolley or not).
   async function addGroceries(items) {
     const same = (a, b) => a.title.toLowerCase() === b.title.toLowerCase();
-    const fresh = [], back = [];
-    let already = 0;
-    items.forEach((it) => {
-      if (fresh.some((x) => same(x, it)) || back.some((x) => same(x.old, it))) return;
-      if (toGet().some((g) => same(g, it))) { already++; return; }
-      const old = state.groceries.find((g) => same(g, it));
-      if (old) back.push({ old, it }); else fresh.push({ title: it.title, qty: it.qty || null, aisle: it.aisle || guessAisle(it.title) });
-    });
-    if (fresh.length) await store.addGroceries(fresh);
-    for (const { old, it } of back) {
-      await store.updateGrocery(old.id, { got: false, got_by: null, ...(it.qty ? { qty: it.qty } : {}), ...(it.aisle ? { aisle: it.aisle } : {}) });
+    const fresh = [];
+    let already = 0, changed = 0;
+    for (const it of items) {
+      if (fresh.some((x) => same(x, it))) continue;
+      const on = state.groceries.find((g) => same(g, it));
+      // Already on the list: a new quantity replaces the old one.
+      if (on && it.qty && it.qty !== on.qty) { await store.updateGrocery(on.id, { qty: it.qty }); changed++; continue; }
+      if (on) { already++; continue; }
+      fresh.push({ title: it.title, qty: it.qty || null, aisle: it.aisle || guessAisle(it.title) });
     }
-    const n = fresh.length + back.length;
-    toast(n ? `${n === 1 ? (fresh[0] || back[0].old).title : `${n} items`} added${already ? `, ${already} already on the list` : ''}` : 'Already on the list');
+    if (fresh.length) await store.addGroceries(fresh);
+    const n = fresh.length;
+    const parts = [n && `${n === 1 ? fresh[0].title : `${n} items`} added`, changed && `${changed} quantit${changed === 1 ? 'y' : 'ies'} updated`, already && `${already} already on the list`].filter(Boolean);
+    toast(parts.join(', '));
   }
 
   function familyView() {
@@ -1099,16 +1147,37 @@
       try { await store.updateGrocery(g.id, patch); } catch (e) { Object.assign(g, before); render(); fail(e); return; } finally { grocerySaves--; }
       if (!grocerySaves) refresh();
     },
+    // Quick taps on − / + are saved together once the tapping stops.
+    qty: (el) => {
+      const g = state.groceries.find((x) => x.id === el.dataset.id);
+      const next = g && stepQty(g.qty, Number(el.dataset.d));
+      if (!next) return;
+      const p = qtySaves[g.id] || (qtySaves[g.id] = { before: g.qty });
+      if (p.timer) clearTimeout(p.timer); else grocerySaves++;
+      g.qty = next;
+      render();
+      const again = document.querySelector(`.stepper [data-id="${CSS.escape(g.id)}"][data-d="${el.dataset.d}"]`);
+      if (again) again.focus({ preventScroll: true });
+      p.timer = setTimeout(async () => {
+        delete qtySaves[g.id];
+        try { await store.updateGrocery(g.id, { qty: next }); } catch (e) { g.qty = p.before; render(); fail(e); return; } finally { grocerySaves--; }
+        if (!grocerySaves) refresh();
+      }, 500);
+    },
     'clear-groceries': async () => {
       const ids = state.groceries.filter((g) => g.got).map((g) => g.id);
-      if (ids.length && (await askConfirm(`Clear ${ids.length} item${ids.length === 1 ? '' : 's'} from the trolley? Things still to get stay on the list.`, 'Clear'))) run(() => store.deleteGroceries(ids, true), 'Trolley cleared');
+      if (ids.length && (await askConfirm(`Empty the trolley? ${ids.length === 1 ? 'The item goes' : `The ${ids.length} items go`} back on your list for next time.`, 'Empty trolley'))) run(() => store.clearTrolley(ids), 'Trolley emptied');
     },
-    'delete-grocery': (el) => { closeSheet(true); run(() => store.deleteGroceries([el.dataset.id]), 'Item deleted'); },
-    'share-groceries': async () => {
-      const text = ['🛒 Grocery list', ...byAisle(toGet()).map((a) => `\n${a.label}\n${a.items.map((g) => `- ${g.title}${g.qty ? ` (${g.qty})` : ''}`).join('\n')}`),
-        `\nTick things off here: ${location.origin + location.pathname}#groceries`].join('\n');
-      try { if (navigator.share) { await navigator.share({ title: 'Grocery list', text }); return; } } catch (err) { if (err && err.name === 'AbortError') return; }
-      try { await navigator.clipboard.writeText(text); toast('Copied. Paste it into a message.'); } catch (err) { toast('Could not copy automatically on this device.', true); }
+    'delete-grocery': (el) => { closeSheet(true); run(() => store.deleteGrocery(el.dataset.id), 'Item deleted'); },
+    'share-groceries': () => openSendList(),
+    'copy-groceries': async () => {
+      const box = $('#send-text');
+      try { await navigator.clipboard.writeText(box.value); toast('Copied. Paste it into a message.'); }
+      catch (err) { box.focus(); box.select(); toast('Press Cmd + C (or Ctrl + C) to copy the selected list.'); }
+    },
+    'share-groceries-app': async () => {
+      try { await navigator.share({ text: $('#send-text').value }); }
+      catch (err) { if (!err || err.name !== 'AbortError') toast('Sharing is not available here. Use Copy or WhatsApp instead.', true); }
     },
     'share-task': async (el) => {
       const t = state.tasks.find((x) => x.id === el.dataset.id);
@@ -1185,7 +1254,7 @@
       run(() => store.saveChore({ id: f.dataset.id || undefined, title, rotation, start_week: mondayOf(today()), notes: clean(f.notes.value) }), f.dataset.id ? 'Chore updated' : 'Chore added');
     },
     'quick-grocery': async (f) => {
-      const items = f.title.value.split(/[,\n]/).map((x) => ({ title: x.trim().slice(0, 100) })).filter((x) => x.title);
+      const items = f.title.value.split(/[,\n]/).map((x) => parseItem(x.slice(0, 100))).filter((x) => x.title);
       if (!items.length) return;
       const btn = f.querySelector('button'); btn.disabled = true;
       try { await addGroceries(items); } catch (e) { btn.disabled = false; fail(e); return; }
@@ -1280,7 +1349,6 @@
     const v = view();
     if (v === 'tasks') openTaskForm(null, state.taskFilter === 'mine' ? { assigned_to: state.me.email } : {});
     else if (v === 'chores') openChoreForm(null);
-    else if (v === 'groceries') openGroceryForm(null);
     else openEventForm(null);
   });
   window.addEventListener('hashchange', () => { closeSheet(true); render(); window.scrollTo(0, 0); });
