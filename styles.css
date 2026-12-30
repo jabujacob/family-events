@@ -284,6 +284,11 @@ input:focus, select:focus, textarea:focus, .btn:focus-visible, .iconbtn:focus-vi
 
 /* Groceries */
 .qty { color: var(--muted); font-size: .85rem; margin-left: 4px; }
+.stepper { display: flex; align-items: center; flex: 0 0 auto; background: var(--surface-2); border-radius: 999px; }
+.stepper button { border: 0; background: transparent; width: 40px; height: 40px; border-radius: 50%; font-size: 1.25rem; line-height: 1; cursor: pointer; color: var(--accent); font-weight: 700; }
+.stepper button:disabled { opacity: .3; cursor: default; }
+.stepper button:focus-visible { outline: 2px solid var(--accent); }
+.stepper span { min-width: 1.2em; max-width: 90px; text-align: center; font-size: .88rem; font-weight: 600; overflow-wrap: anywhere; }
 
 /* Bottom tabs */
 .tabs {

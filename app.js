@@ -63,6 +63,34 @@
   }
   const aisleOf = (g) => (AISLES.some(([k]) => k === g.aisle) ? g.aisle : 'other');
 
+  // ---------- Groceries: quantities ----------
+  // Quantities are text ("2", "500 g", "1 dozen") so any unit works.
+  const UNITS = 'kg|kgs|kilo|kilos|g|gm|gms|grams?|ml|l|lt|litres?|liters?|dozen|packs?|packets?|pkts?|bags?|box|boxes|bottles?|cans?|tins?|jars?|loaf|loaves|bunch|bunches|cartons?|trays?|tubs?|rolls?|slices?';
+  const NUM = '\\d+(?:\\.\\d+)?';
+  const QTY_FIRST = new RegExp(`^(${NUM})\\s*(${UNITS})\\s+(?:of\\s+)?(.+)$`, 'i');
+  const QTY_LAST = new RegExp(`^(.+?)\\s+(${NUM})\\s*(${UNITS})$`, 'i');
+  // "2 milk", "milk x2", "500g mince" -> { title, qty }. Anything else is left as typed.
+  function parseItem(text) {
+    const t = text.trim();
+    let m;
+    if ((m = t.match(QTY_FIRST))) return { title: m[3], qty: `${m[1]} ${m[2]}` };
+    if ((m = t.match(QTY_LAST))) return { title: m[1], qty: `${m[2]} ${m[3]}` };
+    if ((m = t.match(/^(\d{1,3})(?:\s*x)?\s+(?!minute|min\b)(.+)$/i))) return { title: m[2], qty: m[1] };
+    if ((m = t.match(/^(.+?)\s+(?:x\s*)?(\d{1,3})$/i))) return { title: m[1], qty: m[2] };
+    return { title: t, qty: null };
+  }
+  // The next amount up or down, or null if it can't change (already at the smallest, or not a number).
+  // 500 g goes up in 100s; 2 litres goes up in ones.
+  function stepQty(qty, dir) {
+    const m = String(qty || '1').match(/^(\d+(?:\.\d+)?)(\s*[a-z].*)?$/i);
+    if (!m) return null;
+    const n = Number(m[1]), unit = m[2] || '';
+    const at = dir > 0 ? n : n - 1;
+    const step = !unit ? 1 : at >= 100 ? 100 : at >= 20 ? 10 : 1;
+    const next = Math.round((n + dir * step) * 100) / 100;
+    return next > 0 ? `${next}${unit}` : null;
+  }
+
   let toastTimer;
   function toast(msg, isErr) {
     const el = $('#toast');
@@ -439,6 +467,7 @@
   }
 
   let grocerySaves = 0;
+  const qtySaves = {};
   async function refresh() {
     if (state.phase !== 'ready') return;
     try {
@@ -739,15 +768,21 @@
   const toGet = () => state.groceries.filter((g) => !g.got);
   const byAisle = (list) => AISLES.map(([key, label]) => ({ label, items: list.filter((g) => aisleOf(g) === key).sort((a, b) => a.title.localeCompare(b.title)) })).filter((x) => x.items.length);
 
+  function qtyStepper(g) {
+    const btn = (d, sign, word) => `<button type="button" data-act="qty" data-id="${esc(g.id)}" data-d="${d}" ${stepQty(g.qty, d) ? '' : 'disabled'} aria-label="${word} ${esc(g.title)}">${sign}</button>`;
+    return `<div class="stepper">${btn(-1, '−', 'Less')}<span>${esc(g.qty || '1')}</span>${btn(1, '+', 'More')}</div>`;
+  }
+
   function groceryRow(g) {
     const by = g.got ? g.got_by : g.created_by;
     const note = by && by !== state.me.email ? `${g.got ? 'Got by' : 'Added by'} ${nameOf(by)}` : '';
     return `<div class="task${g.got ? ' done' : ''}">
       <input type="checkbox" data-act="toggle-grocery" data-id="${esc(g.id)}" ${g.got ? 'checked' : ''} aria-label="${esc(g.title)} is in the trolley">
       <div class="t-body" data-act="edit-grocery" data-id="${esc(g.id)}" role="button" tabindex="0">
-        <div class="t-title">${esc(g.title)}${g.qty ? ` <span class="qty">${esc(g.qty)}</span>` : ''}</div>
+        <div class="t-title">${esc(g.title)}${g.got && g.qty ? ` <span class="qty">${esc(g.qty)}</span>` : ''}</div>
         ${note ? `<div class="t-meta"><span>${esc(note)}</span></div>` : ''}
       </div>
+      ${g.got ? '' : qtyStepper(g)}
     </div>`;
   }
 
@@ -758,7 +793,7 @@
     return `<div class="cal-head"><div><h2>Groceries</h2><div class="ev-meta">${need.length ? `${need.length} to get` : 'Nothing to get'}</div></div>
         ${need.length ? '<button class="btn small" data-act="share-groceries">Send list</button>' : ''}</div>
       <form class="quickadd" data-form="quick-grocery">
-        <input type="text" name="title" placeholder="Milk, bread, eggs…" maxlength="500" autocomplete="off" aria-label="Add groceries, separated by commas">
+        <input type="text" name="title" placeholder="2 milk, bread, 500g mince…" maxlength="500" autocomplete="off" aria-label="Add groceries, separated by commas">
         <button class="btn primary" type="submit">Add</button>
       </form>
       ${need.length ? byAisle(need).map((a) => `<h3>${esc(a.label)}</h3><div class="tasks">${a.items.map(groceryRow).join('')}</div>`).join('')
@@ -785,19 +820,23 @@
   async function addGroceries(items) {
     const same = (a, b) => a.title.toLowerCase() === b.title.toLowerCase();
     const fresh = [], back = [];
-    let already = 0;
-    items.forEach((it) => {
-      if (fresh.some((x) => same(x, it)) || back.some((x) => same(x.old, it))) return;
-      if (toGet().some((g) => same(g, it))) { already++; return; }
+    let already = 0, changed = 0;
+    for (const it of items) {
+      if (fresh.some((x) => same(x, it)) || back.some((x) => same(x.old, it))) continue;
+      const on = toGet().find((g) => same(g, it));
+      // Already on the list: a new quantity replaces the old one.
+      if (on && it.qty && it.qty !== on.qty) { await store.updateGrocery(on.id, { qty: it.qty }); changed++; continue; }
+      if (on) { already++; continue; }
       const old = state.groceries.find((g) => same(g, it));
       if (old) back.push({ old, it }); else fresh.push({ title: it.title, qty: it.qty || null, aisle: it.aisle || guessAisle(it.title) });
-    });
+    }
     if (fresh.length) await store.addGroceries(fresh);
     for (const { old, it } of back) {
       await store.updateGrocery(old.id, { got: false, got_by: null, ...(it.qty ? { qty: it.qty } : {}), ...(it.aisle ? { aisle: it.aisle } : {}) });
     }
     const n = fresh.length + back.length;
-    toast(n ? `${n === 1 ? (fresh[0] || back[0].old).title : `${n} items`} added${already ? `, ${already} already on the list` : ''}` : 'Already on the list');
+    const parts = [n && `${n === 1 ? (fresh[0] || back[0].old).title : `${n} items`} added`, changed && `${changed} quantit${changed === 1 ? 'y' : 'ies'} updated`, already && `${already} already on the list`].filter(Boolean);
+    toast(parts.join(', '));
   }
 
   function familyView() {
@@ -1099,6 +1138,23 @@
       try { await store.updateGrocery(g.id, patch); } catch (e) { Object.assign(g, before); render(); fail(e); return; } finally { grocerySaves--; }
       if (!grocerySaves) refresh();
     },
+    // Quick taps on − / + are saved together once the tapping stops.
+    qty: (el) => {
+      const g = state.groceries.find((x) => x.id === el.dataset.id);
+      const next = g && stepQty(g.qty, Number(el.dataset.d));
+      if (!next) return;
+      const p = qtySaves[g.id] || (qtySaves[g.id] = { before: g.qty });
+      if (p.timer) clearTimeout(p.timer); else grocerySaves++;
+      g.qty = next;
+      render();
+      const again = document.querySelector(`.stepper [data-id="${CSS.escape(g.id)}"][data-d="${el.dataset.d}"]`);
+      if (again) again.focus({ preventScroll: true });
+      p.timer = setTimeout(async () => {
+        delete qtySaves[g.id];
+        try { await store.updateGrocery(g.id, { qty: next }); } catch (e) { g.qty = p.before; render(); fail(e); return; } finally { grocerySaves--; }
+        if (!grocerySaves) refresh();
+      }, 500);
+    },
     'clear-groceries': async () => {
       const ids = state.groceries.filter((g) => g.got).map((g) => g.id);
       if (ids.length && (await askConfirm(`Clear ${ids.length} item${ids.length === 1 ? '' : 's'} from the trolley? Things still to get stay on the list.`, 'Clear'))) run(() => store.deleteGroceries(ids, true), 'Trolley cleared');
@@ -1185,7 +1241,7 @@
       run(() => store.saveChore({ id: f.dataset.id || undefined, title, rotation, start_week: mondayOf(today()), notes: clean(f.notes.value) }), f.dataset.id ? 'Chore updated' : 'Chore added');
     },
     'quick-grocery': async (f) => {
-      const items = f.title.value.split(/[,\n]/).map((x) => ({ title: x.trim().slice(0, 100) })).filter((x) => x.title);
+      const items = f.title.value.split(/[,\n]/).map((x) => parseItem(x.slice(0, 100))).filter((x) => x.title);
       if (!items.length) return;
       const btn = f.querySelector('button'); btn.disabled = true;
       try { await addGroceries(items); } catch (e) { btn.disabled = false; fail(e); return; }
