@@ -10,7 +10,7 @@ open the link on any phone, tablet or computer, and add it to your home screen.
 - **Reminders**: "Add to my calendar" puts an event (and all its repeats) on your phone's calendar with alerts the day before and 2 hours before. A "Coming up" box on the calendar shows what's on today and tomorrow, and your tasks due soon.
 - **Tasks**: to-dos on their own or for an event. Assign them to someone, add a due date, tick them off. Choose who can see each one (everyone, just you, or people you pick) and share a task by message.
 - **Chores**: a weekly roster. Pick who takes turns on each chore and it moves to the next person every Monday. Tick chores off, and see who's on what for the next 4 weeks.
-- **Groceries**: one shared shopping list. Add several things at once, with quantities if you like ("2 milk, bread, 500g mince"), change amounts with − and +. They're sorted by aisle. Tick things off in the shop, send the list by message, and clear the trolley when you're done.
+- **Groceries**: one shared shopping list. Add several things at once, with quantities if you like ("2 milk, bread, 500g mince"), change amounts with − and +. They're sorted by aisle. Tick things off in the shop, send what's in the trolley by message, and clear the trolley when you're done.
 - **Add to calendar**: Apple, Google and Outlook buttons on every event, plus "Add all to my calendar" on the Upcoming tab.
 - **Family**: the admin adds family members by email. Only people on the list can see anything.
 

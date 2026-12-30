@@ -791,7 +791,7 @@
     const need = toGet();
     const got = state.groceries.filter((g) => g.got).sort((a, b) => a.title.localeCompare(b.title));
     return `<div class="cal-head"><div><h2>Groceries</h2><div class="ev-meta">${need.length ? `${need.length} to get` : 'Nothing to get'}</div></div>
-        ${need.length ? '<button class="btn small" data-act="share-groceries">Send list</button>' : ''}</div>
+        ${state.groceries.length ? '<button class="btn small" data-act="share-groceries">Send list</button>' : ''}</div>
       <form class="quickadd" data-form="quick-grocery">
         <input type="text" name="title" placeholder="2 milk, bread, 500g mince…" maxlength="500" autocomplete="off" aria-label="Add groceries, separated by commas">
         <button class="btn primary" type="submit">Add</button>
@@ -816,12 +816,14 @@
       </form>`);
   }
 
-  // Shows the list before sending, so it's clear what goes in the message: only things still to get.
+  // Shows the list before sending, so it's clear what goes in the message: only things ticked into the trolley.
   function openSendList() {
-    const text = ['🛒 Grocery list', ...byAisle(toGet()).map((x) => `\n${x.label}\n${x.items.map((g) => `- ${g.title} (${g.qty || '1'})`).join('\n')}`),
-      `\nTick things off here: ${location.origin + location.pathname}#groceries`].join('\n');
+    const picked = state.groceries.filter((g) => g.got);
+    if (!picked.length) { toast('Tick the items you want to send first'); return; }
+    const text = ['🛒 Grocery list', ...byAisle(picked).map((x) => `\n${x.label}\n${x.items.map((g) => `- ${g.title} (${g.qty || '1'})`).join('\n')}`),
+      `\nOpen the list: ${location.origin + location.pathname}#groceries`].join('\n');
     openSheet(() => `${sheetHead('Send list')}
-      <p class="ev-meta" style="margin-top:0">${toGet().length} still to get. Things in the trolley are left out.</p>
+      <p class="ev-meta" style="margin-top:0">${picked.length} item${picked.length === 1 ? '' : 's'} in the trolley. Things not ticked are left out.</p>
       <textarea id="send-text" readonly rows="${Math.min(16, text.split('\n').length)}" aria-label="Grocery list to send">${esc(text)}</textarea>
       <div class="sheet-actions cal-buttons"><button class="btn primary" type="button" data-act="copy-groceries">Copy</button>
         <a class="btn" href="https://wa.me/?text=${esc(encodeURIComponent(text))}" target="_blank" rel="noopener">WhatsApp</a>
