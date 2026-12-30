@@ -816,6 +816,18 @@
       </form>`);
   }
 
+  // Shows the list before sending, so it's clear what goes in the message: only things still to get.
+  function openSendList() {
+    const text = ['🛒 Grocery list', ...byAisle(toGet()).map((x) => `\n${x.label}\n${x.items.map((g) => `- ${g.title} (${g.qty || '1'})`).join('\n')}`),
+      `\nTick things off here: ${location.origin + location.pathname}#groceries`].join('\n');
+    openSheet(() => `${sheetHead('Send list')}
+      <p class="ev-meta" style="margin-top:0">${toGet().length} still to get. Things in the trolley are left out.</p>
+      <textarea id="send-text" readonly rows="${Math.min(16, text.split('\n').length)}" aria-label="Grocery list to send">${esc(text)}</textarea>
+      <div class="sheet-actions cal-buttons"><button class="btn primary" type="button" data-act="copy-groceries">Copy</button>
+        <a class="btn" href="https://wa.me/?text=${esc(encodeURIComponent(text))}" target="_blank" rel="noopener">WhatsApp</a>
+        ${navigator.share ? '<button class="btn" type="button" data-act="share-groceries-app">Share…</button>' : ''}</div>`);
+  }
+
   // Adds items, skipping any already on the list. Anything in the trolley goes back on the list.
   async function addGroceries(items) {
     const same = (a, b) => a.title.toLowerCase() === b.title.toLowerCase();
@@ -1160,11 +1172,15 @@
       if (ids.length && (await askConfirm(`Clear ${ids.length} item${ids.length === 1 ? '' : 's'} from the trolley? Things still to get stay on the list.`, 'Clear'))) run(() => store.deleteGroceries(ids, true), 'Trolley cleared');
     },
     'delete-grocery': (el) => { closeSheet(true); run(() => store.deleteGroceries([el.dataset.id]), 'Item deleted'); },
-    'share-groceries': async () => {
-      const text = ['🛒 Grocery list', ...byAisle(toGet()).map((a) => `\n${a.label}\n${a.items.map((g) => `- ${g.title}${g.qty ? ` (${g.qty})` : ''}`).join('\n')}`),
-        `\nTick things off here: ${location.origin + location.pathname}#groceries`].join('\n');
-      try { if (navigator.share) { await navigator.share({ title: 'Grocery list', text }); return; } } catch (err) { if (err && err.name === 'AbortError') return; }
-      try { await navigator.clipboard.writeText(text); toast('Copied. Paste it into a message.'); } catch (err) { toast('Could not copy automatically on this device.', true); }
+    'share-groceries': () => openSendList(),
+    'copy-groceries': async () => {
+      const box = $('#send-text');
+      try { await navigator.clipboard.writeText(box.value); toast('Copied. Paste it into a message.'); }
+      catch (err) { box.focus(); box.select(); toast('Press Cmd + C (or Ctrl + C) to copy the selected list.'); }
+    },
+    'share-groceries-app': async () => {
+      try { await navigator.share({ text: $('#send-text').value }); }
+      catch (err) { if (!err || err.name !== 'AbortError') toast('Sharing is not available here. Use Copy or WhatsApp instead.', true); }
     },
     'share-task': async (el) => {
       const t = state.tasks.find((x) => x.id === el.dataset.id);
