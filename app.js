@@ -506,8 +506,8 @@
     $('#family-name').textContent = CFG.familyName || 'Family Events';
     document.title = `${CFG.familyName || 'Family'} · Events`;
     $('#tabs').hidden = !ready;
-    $('#fab').hidden = !ready || v === 'family';
-    $('#fab').setAttribute('aria-label', v === 'tasks' ? 'Add a task' : v === 'chores' ? 'Add a chore' : v === 'groceries' ? 'Add a grocery item' : 'Add an event');
+    $('#fab').hidden = !ready || v === 'family' || v === 'groceries'; // groceries has its own Add box, and + would cover the quantity buttons
+    $('#fab').setAttribute('aria-label', v === 'tasks' ? 'Add a task' : v === 'chores' ? 'Add a chore' : 'Add an event');
     document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === v));
     $('#topbar-right').innerHTML = ready ? avatar(state.me.email) : '';
     $('#banner').innerHTML = store && store.demo && ready
@@ -1336,7 +1336,6 @@
     const v = view();
     if (v === 'tasks') openTaskForm(null, state.taskFilter === 'mine' ? { assigned_to: state.me.email } : {});
     else if (v === 'chores') openChoreForm(null);
-    else if (v === 'groceries') openGroceryForm(null);
     else openEventForm(null);
   });
   window.addEventListener('hashchange', () => { closeSheet(true); render(); window.scrollTo(0, 0); });
