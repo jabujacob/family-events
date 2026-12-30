@@ -101,6 +101,18 @@ create table if not exists public.chore_done (
   primary key (chore_id, week)
 );
 
+-- ---------- Grocery list (added later; safe to run on an existing database) ----------
+create table if not exists public.groceries (
+  id          uuid primary key default gen_random_uuid(),
+  title       text not null check (char_length(title) between 1 and 100),
+  qty         text check (char_length(qty) <= 40),
+  aisle       text not null default 'other' check (char_length(aisle) <= 30),
+  got         boolean not null default false,
+  got_by      text,
+  created_by  text not null default lower(coalesce(auth.jwt() ->> 'email', '')),
+  created_at  timestamptz not null default now()
+);
+
 create index if not exists events_start_idx on public.events (start_date);
 create index if not exists tasks_event_idx on public.tasks (event_id);
 
@@ -146,7 +158,7 @@ grant execute on function public.claim_admin() to authenticated;
 -- Only signed-in people get access, and the row rules below still decide what each person sees.
 
 grant usage on schema public to authenticated;
-grant select, insert, update, delete on public.members, public.events, public.rsvps, public.tasks, public.chores, public.chore_done to authenticated;
+grant select, insert, update, delete on public.members, public.events, public.rsvps, public.tasks, public.chores, public.chore_done, public.groceries to authenticated;
 grant execute on function public.current_email(), public.is_member(), public.is_admin() to authenticated;
 
 -- ---------- Row level security ----------
@@ -157,6 +169,7 @@ alter table public.rsvps   enable row level security;
 alter table public.tasks   enable row level security;
 alter table public.chores  enable row level security;
 alter table public.chore_done enable row level security;
+alter table public.groceries enable row level security;
 
 drop policy if exists members_select on public.members;
 drop policy if exists members_insert on public.members;
@@ -231,4 +244,9 @@ create policy chores_all on public.chores for all to authenticated
   using (public.is_member()) with check (public.is_member());
 drop policy if exists chore_done_all on public.chore_done;
 create policy chore_done_all on public.chore_done for all to authenticated
+  using (public.is_member()) with check (public.is_member());
+
+-- Groceries: one list that everyone in the family can add to, tick off and clear.
+drop policy if exists groceries_all on public.groceries;
+create policy groceries_all on public.groceries for all to authenticated
   using (public.is_member()) with check (public.is_member());

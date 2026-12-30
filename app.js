@@ -38,6 +38,31 @@
   // it's assigned to and the people in shared_with. The database applies the same rule.
   const canSee = (t, email) => t.shared_with == null || t.created_by === email || t.assigned_to === email || t.shared_with.includes(email);
 
+  // ---------- Groceries: aisles ----------
+  // The aisle is guessed from the item's name. The longest matching word wins, so
+  // "peanut butter" is pantry (not dairy). People can change it on the item.
+  const AISLES = [
+    ['produce', '🥦 Fruit & veg', 'apple,apricot,asparagus,avocado,avo,banana,basil,bean sprouts,beetroot,berries,blueberry,blueberries,broccoli,cabbage,capsicum,carrot,cauliflower,celery,cherry,cherries,chilli,coriander,corn,courgette,cucumber,eggplant,feijoa,fruit,garlic,ginger,grape,green beans,herbs,kale,kiwifruit,kumara,leek,lemon,lettuce,lime,mandarin,mango,mangoes,melon,mint,mushroom,nectarine,onion,orange,parsley,peach,pear,pineapple,plum,potato,pumpkin,radish,raspberry,raspberries,rocket,salad,silverbeet,spinach,spring onion,strawberry,strawberries,sweet potato,tomato,vegetable,veggies,watermelon,zucchini'],
+    ['meat', '🥩 Meat & fish', 'bacon,beef,chicken,chorizo,fish,ham,lamb,meat,mince,mussels,pork,prawn,salami,salmon,sausage,seafood,snapper,steak,turkey,venison'],
+    ['dairy', '🥛 Dairy & eggs', 'butter,cheddar,cheese,cream,cream cheese,custard,egg,feta,halloumi,margarine,milk,mozzarella,paneer,parmesan,sour cream,yoghurt,yogurt'],
+    ['bakery', '🍞 Bakery', 'bagel,baguette,bread,bun,cake,croissant,crumpet,muffin,naan,pita,roll,roti,sourdough,tortilla,wraps'],
+    ['pantry', '🥫 Pantry', 'almond,atta,baked beans,baking powder,baking soda,beans,biscuit,cashew,cereal,chickpea,chilli powder,chilli sauce,chips,chocolate,coconut cream,coconut milk,cooking oil,corn chips,cracker,curry leaves,curry paste,curry powder,dal,egg noodles,fish sauce,flour,garlic powder,ghee,honey,hummus,jam,ketchup,lentil,lollies,marmite,mayo,mayonnaise,muesli,mustard,noodles,nutella,nuts,oats,oil,olive oil,pasta,pasta sauce,peanut butter,peanut,pepper,popcorn,potato chips,rice,rice crackers,salad dressing,salt,sauce,soup,soy sauce,spaghetti,spices,stock,beef stock,chicken stock,sugar,syrup,tinned tomatoes,canned tomatoes,tomato paste,tomato sauce,tuna,vegemite,vinegar,weetbix,weet-bix,yeast'],
+    ['frozen', '🧊 Frozen', 'fish fingers,frozen,ice,ice block,ice cream,ice-cream,icecream'],
+    ['drinks', '🧃 Drinks', 'apple juice,beer,cider,coffee,coke,cordial,drink,ginger beer,juice,l&p,lemonade,orange juice,milo,soda water,soft drink,sparkling water,tea,tea bags,water,wine'],
+    ['household', '🧻 Household', 'baking paper,batteries,battery,bin bag,bin liner,bleach,body wash,cat food,clingfilm,cling film,conditioner,deodorant,detergent,dishwasher tablets,dish soap,dishwashing liquid,dog food,floss,foil,glad wrap,hand wash,laundry powder,laundry liquid,light bulb,nappies,napkins,paper towel,pet food,razor,rubbish bag,shampoo,soap,sponge,sunscreen,tissues,toilet paper,toothbrush,toothpaste,washing powder,wipes'],
+    ['other', '🛒 Everything else', ''],
+  ];
+  const AISLE_WORDS = AISLES.flatMap(([key, , words]) => words.split(',').filter(Boolean).map((w) => [w, key]))
+    .sort((a, b) => b[0].length - a[0].length)
+    .map(([w, key]) => [new RegExp(`(^|[^a-z])${w}(s|es)?($|[^a-z])`), key]);
+  function guessAisle(title) {
+    const t = title.toLowerCase();
+    if (/(^|[^a-z])frozen($|[^a-z])/.test(t)) return 'frozen';
+    const hit = AISLE_WORDS.find(([re]) => re.test(t));
+    return hit ? hit[1] : 'other';
+  }
+  const aisleOf = (g) => (AISLES.some(([k]) => k === g.aisle) ? g.aisle : 'other');
+
   let toastTimer;
   function toast(msg, isErr) {
     const el = $('#toast');
@@ -98,12 +123,18 @@
           { id: uid(), title: 'Vacuum the lounge', rotation: ['sam@example.com', ME, 'aroha@example.com'], start_week: mondayOf(t), notes: '', created_by: 'aroha@example.com' },
         ],
         chore_done: [],
+        groceries: [
+          ['Milk', '2 litres', 'dairy', ME], ['Eggs', '1 dozen', 'dairy', 'aroha@example.com'], ['Bananas', null, 'produce', 'sam@example.com'],
+          ['Broccoli', null, 'produce', ME], ['Sausages', '2 packs', 'meat', ME], ['Bread', null, 'bakery', 'nana@example.com'],
+          ['Toilet paper', null, 'household', 'aroha@example.com'], ['Rice', '5 kg', 'pantry', ME, true],
+        ].map(([title, qty, aisle, by, got]) => ({ id: uid(), title, qty, aisle, got: !!got, got_by: got ? ME : null, created_by: by })),
       };
     };
     let db;
     try { db = JSON.parse(localStorage.getItem(KEY)); } catch (e) { db = null; }
     if (!db || !db.members) db = seed();
     if (!db.chores) { const fresh = seed(); db.chores = fresh.chores; db.chore_done = []; }
+    if (!db.groceries) db.groceries = seed().groceries;
     const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { /* private mode */ } };
     save();
     const copy = (x) => JSON.parse(JSON.stringify(x));
@@ -133,6 +164,9 @@
         if (done) db.chore_done.push({ chore_id, week, done_by: ME });
         save();
       },
+      async addGroceries(rows) { rows.forEach((g) => db.groceries.push({ got: false, got_by: null, ...g, id: uid(), created_by: ME })); save(); },
+      async updateGrocery(id, patch) { const g = db.groceries.find((x) => x.id === id); if (g) Object.assign(g, patch); save(); },
+      async deleteGroceries(ids, onlyGot) { db.groceries = db.groceries.filter((g) => !ids.includes(g.id) || (onlyGot && !g.got)); save(); },
       async addMember(m) {
         if (db.members.some((x) => x.email === m.email)) throw new Error('That email is already on the family list.');
         db.members.push({ ...m, is_admin: false }); save();
@@ -190,7 +224,13 @@
         try {
           [chores, chore_done] = await Promise.all([sb.from('chores').select('*').order('title'), sb.from('chore_done').select('*')].map((q) => q.then(ok)));
         } catch (e) { choresMissing = true; }
-        return { members, events, rsvps, tasks, chores, chore_done, choresMissing };
+        // Same for groceries. Only "table not found" counts as missing, so poor signal in the shop isn't mistaken for it.
+        let groceries = [], groceriesMissing = false;
+        const g = await sb.from('groceries').select('*').order('created_at');
+        if (!g.error) groceries = g.data;
+        else if (['PGRST205', '42P01'].includes(g.error.code)) groceriesMissing = true;
+        else throw g.error;
+        return { members, events, rsvps, tasks, chores, chore_done, choresMissing, groceries, groceriesMissing };
       },
       async saveEvent(ev) {
         const row = pick(ev, EVENT_FIELDS);
@@ -218,6 +258,13 @@
         if (done) ok(await sb.from('chore_done').upsert({ chore_id, week, done_by: email(), done_at: new Date().toISOString() }));
         else ok(await sb.from('chore_done').delete().eq('chore_id', chore_id).eq('week', week));
       },
+      async addGroceries(rows) { ok(await sb.from('groceries').insert(rows)); },
+      async updateGrocery(id, patch) { ok(await sb.from('groceries').update(patch).eq('id', id)); },
+      // onlyGot: leave anything someone has just put back on the list.
+      async deleteGroceries(ids, onlyGot) {
+        const q = sb.from('groceries').delete().in('id', ids);
+        ok(await (onlyGot ? q.eq('got', true) : q));
+      },
       async addMember(m) {
         const { error } = await sb.from('members').insert({ email: m.email, name: m.name, color: m.color });
         if (error && error.code === '23505') throw new Error('That email is already on the family list.');
@@ -232,7 +279,7 @@
   const state = {
     phase: 'loading', // loading | signin | sent | notmember | ready
     me: null,
-    members: [], events: [], rsvps: [], tasks: [], chores: [], chore_done: [], choresMissing: false,
+    members: [], events: [], rsvps: [], tasks: [], chores: [], chore_done: [], choresMissing: false, groceries: [], groceriesMissing: false,
     week: null, // Monday of the week shown on the Chores tab
     month: today().slice(0, 8) + '01',
     selected: today(),
@@ -391,10 +438,12 @@
     return s;
   }
 
+  let grocerySaves = 0;
   async function refresh() {
     if (state.phase !== 'ready') return;
     try {
       const data = await store.loadAll();
+      if (grocerySaves) { delete data.groceries; } // a tick is still being saved, so keep what's on screen
       Object.assign(state, data);
       const me = memberBy(state.me.email);
       if (!me) { state.phase = 'notmember'; closeSheet(); }
@@ -429,7 +478,7 @@
     document.title = `${CFG.familyName || 'Family'} · Events`;
     $('#tabs').hidden = !ready;
     $('#fab').hidden = !ready || v === 'family';
-    $('#fab').setAttribute('aria-label', v === 'tasks' ? 'Add a task' : v === 'chores' ? 'Add a chore' : 'Add an event');
+    $('#fab').setAttribute('aria-label', v === 'tasks' ? 'Add a task' : v === 'chores' ? 'Add a chore' : v === 'groceries' ? 'Add a grocery item' : 'Add an event');
     document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === v));
     $('#topbar-right').innerHTML = ready ? avatar(state.me.email) : '';
     $('#banner').innerHTML = store && store.demo && ready
@@ -441,7 +490,7 @@
     if (state.phase === 'signin') { el.innerHTML = signInView(); return; }
     if (state.phase === 'sent') { el.innerHTML = sentView(); return; }
     if (state.phase === 'notmember') { el.innerHTML = notMemberView(); return; }
-    el.innerHTML = ({ calendar: calendarView, upcoming: upcomingView, tasks: tasksView, chores: choresView, family: familyView }[v] || calendarView)();
+    el.innerHTML = ({ calendar: calendarView, upcoming: upcomingView, tasks: tasksView, chores: choresView, groceries: groceriesView, family: familyView }[v] || calendarView)();
   }
 
   function signInView() {
@@ -684,6 +733,71 @@
         <div class="sheet-actions"><button class="btn primary" type="submit">${id ? 'Save' : 'Add chore'}</button><button class="btn" type="button" data-act="close">Cancel</button>
           <span class="spacer"></span>${id ? `<button class="btn danger" type="button" data-act="delete-chore" data-id="${esc(id)}">Delete</button>` : ''}</div>
       </form>`);
+  }
+
+  // ---------- Groceries ----------
+  const toGet = () => state.groceries.filter((g) => !g.got);
+  const byAisle = (list) => AISLES.map(([key, label]) => ({ label, items: list.filter((g) => aisleOf(g) === key).sort((a, b) => a.title.localeCompare(b.title)) })).filter((x) => x.items.length);
+
+  function groceryRow(g) {
+    const by = g.got ? g.got_by : g.created_by;
+    const note = by && by !== state.me.email ? `${g.got ? 'Got by' : 'Added by'} ${nameOf(by)}` : '';
+    return `<div class="task${g.got ? ' done' : ''}">
+      <input type="checkbox" data-act="toggle-grocery" data-id="${esc(g.id)}" ${g.got ? 'checked' : ''} aria-label="${esc(g.title)} is in the trolley">
+      <div class="t-body" data-act="edit-grocery" data-id="${esc(g.id)}" role="button" tabindex="0">
+        <div class="t-title">${esc(g.title)}${g.qty ? ` <span class="qty">${esc(g.qty)}</span>` : ''}</div>
+        ${note ? `<div class="t-meta"><span>${esc(note)}</span></div>` : ''}
+      </div>
+    </div>`;
+  }
+
+  function groceriesView() {
+    if (state.groceriesMissing) return `<h2>Groceries</h2><div class="empty"><span class="big">🛒</span>The grocery list needs a quick database update.<br>Ask whoever set up the app to run the latest <b>schema.sql</b> in Supabase.</div>`;
+    const need = toGet();
+    const got = state.groceries.filter((g) => g.got).sort((a, b) => a.title.localeCompare(b.title));
+    return `<div class="cal-head"><div><h2>Groceries</h2><div class="ev-meta">${need.length ? `${need.length} to get` : 'Nothing to get'}</div></div>
+        ${need.length ? '<button class="btn small" data-act="share-groceries">Send list</button>' : ''}</div>
+      <form class="quickadd" data-form="quick-grocery">
+        <input type="text" name="title" placeholder="Milk, bread, eggs…" maxlength="500" autocomplete="off" aria-label="Add groceries, separated by commas">
+        <button class="btn primary" type="submit">Add</button>
+      </form>
+      ${need.length ? byAisle(need).map((a) => `<h3>${esc(a.label)}</h3><div class="tasks">${a.items.map(groceryRow).join('')}</div>`).join('')
+        : `<div class="empty"><span class="big">🛒</span>${got.length ? 'Got everything!' : 'The list is empty. Add what you need above.'}</div>`}
+      ${got.length ? `<div class="cal-head" style="margin-top:20px"><h3 style="margin:0">In the trolley</h3><button class="btn small" data-act="clear-groceries">Clear ${got.length}</button></div>
+        <div class="tasks">${got.map(groceryRow).join('')}</div>` : ''}`;
+  }
+
+  function openGroceryForm(id) {
+    const g = id ? state.groceries.find((x) => x.id === id) : { title: '', qty: '' };
+    if (!g) return;
+    openSheet(() => `${sheetHead(id ? 'Edit item' : 'New item')}
+      <form data-form="grocery" data-id="${esc(id || '')}">
+        <label class="field"><span>Item</span><input type="text" name="title" required maxlength="100" value="${esc(g.title)}" placeholder="e.g. Milk" autocomplete="off" autofocus></label>
+        <label class="field"><span>How much? (optional)</span><input type="text" name="qty" maxlength="40" value="${esc(g.qty || '')}" placeholder="e.g. 2 litres" autocomplete="off"></label>
+        <label class="field"><span>Aisle</span><select name="aisle">${id ? '' : '<option value="">Choose for me</option>'}${AISLES.map(([k, l]) =>
+          `<option value="${k}" ${id && aisleOf(g) === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        <div class="sheet-actions"><button class="btn primary" type="submit">${id ? 'Save' : 'Add item'}</button><button class="btn" type="button" data-act="close">Cancel</button>
+          <span class="spacer"></span>${id ? `<button class="btn danger" type="button" data-act="delete-grocery" data-id="${esc(id)}">Delete</button>` : ''}</div>
+      </form>`);
+  }
+
+  // Adds items, skipping any already on the list. Anything in the trolley goes back on the list.
+  async function addGroceries(items) {
+    const same = (a, b) => a.title.toLowerCase() === b.title.toLowerCase();
+    const fresh = [], back = [];
+    let already = 0;
+    items.forEach((it) => {
+      if (fresh.some((x) => same(x, it)) || back.some((x) => same(x.old, it))) return;
+      if (toGet().some((g) => same(g, it))) { already++; return; }
+      const old = state.groceries.find((g) => same(g, it));
+      if (old) back.push({ old, it }); else fresh.push({ title: it.title, qty: it.qty || null, aisle: it.aisle || guessAisle(it.title) });
+    });
+    if (fresh.length) await store.addGroceries(fresh);
+    for (const { old, it } of back) {
+      await store.updateGrocery(old.id, { got: false, got_by: null, ...(it.qty ? { qty: it.qty } : {}), ...(it.aisle ? { aisle: it.aisle } : {}) });
+    }
+    const n = fresh.length + back.length;
+    toast(n ? `${n === 1 ? (fresh[0] || back[0].old).title : `${n} items`} added${already ? `, ${already} already on the list` : ''}` : 'Already on the list');
   }
 
   function familyView() {
@@ -972,6 +1086,30 @@
       const c = state.chores.find((x) => x.id === el.dataset.id);
       if (c && (await askConfirm(`Delete the chore “${c.title}”?`, 'Delete chore'))) run(() => store.deleteChore(c.id), 'Chore deleted');
     },
+    'edit-grocery': (el) => openGroceryForm(el.dataset.id),
+    // Ticks show straight away and save in the background, so it feels quick in the shop.
+    'toggle-grocery': async (el) => {
+      const g = state.groceries.find((x) => x.id === el.dataset.id);
+      if (!g) return;
+      const before = { got: g.got, got_by: g.got_by };
+      const patch = { got: el.checked, got_by: el.checked ? state.me.email : null };
+      Object.assign(g, patch);
+      grocerySaves++;
+      render();
+      try { await store.updateGrocery(g.id, patch); } catch (e) { Object.assign(g, before); render(); fail(e); return; } finally { grocerySaves--; }
+      if (!grocerySaves) refresh();
+    },
+    'clear-groceries': async () => {
+      const ids = state.groceries.filter((g) => g.got).map((g) => g.id);
+      if (ids.length && (await askConfirm(`Clear ${ids.length} item${ids.length === 1 ? '' : 's'} from the trolley? Things still to get stay on the list.`, 'Clear'))) run(() => store.deleteGroceries(ids, true), 'Trolley cleared');
+    },
+    'delete-grocery': (el) => { closeSheet(true); run(() => store.deleteGroceries([el.dataset.id]), 'Item deleted'); },
+    'share-groceries': async () => {
+      const text = ['🛒 Grocery list', ...byAisle(toGet()).map((a) => `\n${a.label}\n${a.items.map((g) => `- ${g.title}${g.qty ? ` (${g.qty})` : ''}`).join('\n')}`),
+        `\nTick things off here: ${location.origin + location.pathname}#groceries`].join('\n');
+      try { if (navigator.share) { await navigator.share({ title: 'Grocery list', text }); return; } } catch (err) { if (err && err.name === 'AbortError') return; }
+      try { await navigator.clipboard.writeText(text); toast('Copied. Paste it into a message.'); } catch (err) { toast('Could not copy automatically on this device.', true); }
+    },
     'share-task': async (el) => {
       const t = state.tasks.find((x) => x.id === el.dataset.id);
       if (!t) return;
@@ -1046,6 +1184,24 @@
       closeSheet();
       run(() => store.saveChore({ id: f.dataset.id || undefined, title, rotation, start_week: mondayOf(today()), notes: clean(f.notes.value) }), f.dataset.id ? 'Chore updated' : 'Chore added');
     },
+    'quick-grocery': async (f) => {
+      const items = f.title.value.split(/[,\n]/).map((x) => ({ title: x.trim().slice(0, 100) })).filter((x) => x.title);
+      if (!items.length) return;
+      const btn = f.querySelector('button'); btn.disabled = true;
+      try { await addGroceries(items); } catch (e) { btn.disabled = false; fail(e); return; }
+      await refresh();
+      const next = $('[data-form=quick-grocery] input'); // ready to type the next thing
+      if (next && !openSheet.current) next.focus();
+    },
+    grocery: (f) => {
+      const title = f.title.value.trim();
+      if (!title) return toast('Please name the item', true);
+      const item = { title, qty: clean(f.qty.value), aisle: f.aisle.value };
+      const id = f.dataset.id;
+      closeSheet();
+      if (id) run(() => store.updateGrocery(id, item), 'Item updated');
+      else run(() => addGroceries([item]));
+    },
     task: (f) => {
       const t = {
         ...(f.dataset.id ? state.tasks.find((x) => x.id === f.dataset.id) : {}),
@@ -1112,17 +1268,33 @@
     const fn = forms[f.dataset.form];
     if (fn) fn(f);
   });
+  // Pasting a list from Notes: browsers squash the lines together, so turn line breaks into commas first.
+  document.addEventListener('paste', (ev) => {
+    const el = ev.target;
+    const text = ev.clipboardData && ev.clipboardData.getData('text');
+    if (!text || !/\n/.test(text.trim()) || !el.matches('[data-form=quick-grocery] input')) return;
+    ev.preventDefault();
+    el.setRangeText(text.trim().split(/\s*\n\s*/).map((x) => x.replace(/^[-•*]\s+/, '')).join(', '), el.selectionStart, el.selectionEnd, 'end');
+  });
   $('#fab').addEventListener('click', () => {
     const v = view();
     if (v === 'tasks') openTaskForm(null, state.taskFilter === 'mine' ? { assigned_to: state.me.email } : {});
     else if (v === 'chores') openChoreForm(null);
+    else if (v === 'groceries') openGroceryForm(null);
     else openEventForm(null);
   });
   window.addEventListener('hashchange', () => { closeSheet(true); render(); window.scrollTo(0, 0); });
 
   // Keep everyone's view fresh without needing to reload.
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-  setInterval(() => { if (!document.hidden && !openSheet.current) refresh(); }, 60000);
+  // The grocery list checks more often, for when two people are shopping. Never while someone is typing in the page.
+  const typing = () => { const a = document.activeElement; return !!(a && a.matches('#view input[type=text]') && a.value); };
+  let lastPoll = Date.now();
+  setInterval(() => {
+    if (document.hidden || openSheet.current || typing() || Date.now() - lastPoll < (view() === 'groceries' ? 14000 : 59000)) return;
+    lastPoll = Date.now();
+    refresh();
+  }, 5000);
 
   // ---------- Start ----------
   (async () => {
